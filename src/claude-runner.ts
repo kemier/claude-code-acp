@@ -44,8 +44,10 @@ interface LiveClaudeSession {
     /**
      * Whose stdout the next `result` belongs to. A resumed CLI drains queued
      * `<task-notification>` turns before the user message just written to
-     * stdin, and each of those turns emits its own `result`. Treating that
-     * result as ours drops every later tool call.
+     * stdin, and each of those turns emits its own `result`. A resume after
+     * SIGINT (mid-turn auto-compact) can also emit the interrupted turn's
+     * `result` — often empty — before echoing the prompt we just wrote.
+     * Treating either result as ours ends the new turn with an empty summary.
      * - `awaiting`: nothing of this prompt seen yet
      * - `injected`: inside a drained task-notification turn
      * - `own`: the submitted prompt has started
@@ -1259,14 +1261,15 @@ export class ClaudeRunner {
     if (!live.turn) this.adoptIdleNotification(live, parsed);
     const turn = live.turn;
     if (turn) this.noteLiveTurnPhase(turn, parsed);
-    // A drained task-notification ends with its own `result` before our
-    // prompt starts. Forwarding that result makes the prompt look finished.
-    const drainedNotificationResult =
+    // A `result` before this prompt has started belongs to an earlier turn:
+    // a drained task-notification, or the turn SIGINT just killed. Closing
+    // on it makes the new prompt resolve with that turn's text (often "").
+    const notThisTurnResult =
       !!turn &&
       parsed.type === "result" &&
       parsed.parent_tool_use_id == null &&
-      turn.phase === "injected";
-    if (turn && !drainedNotificationResult) this.processStreamLine(parsed, turn.onEvent);
+      turn.phase !== "own";
+    if (turn && !notThisTurnResult) this.processStreamLine(parsed, turn.onEvent);
     if (parsed.session_id) {
       live.claudeSessionId = parsed.session_id;
       if (turn) turn.sessionId = parsed.session_id;
@@ -1274,15 +1277,18 @@ export class ClaudeRunner {
     if (
       parsed.result !== undefined &&
       turn &&
-      !drainedNotificationResult &&
+      !notThisTurnResult &&
       parsed.parent_tool_use_id == null
     ) {
       turn.resultText = parsed.result;
     }
-    if (drainedNotificationResult && turn) {
-      turn.phase = "awaiting";
+    if (notThisTurnResult && turn) {
+      const phase = turn.phase;
+      if (phase === "injected") turn.phase = "awaiting";
       logger.info(
-        `Ignoring result for a drained task-notification on ${live.trackingId}; the submitted prompt has not started`,
+        phase === "injected"
+          ? `Ignoring result for a drained task-notification on ${live.trackingId}; the submitted prompt has not started`
+          : `Ignoring result that arrived before the submitted prompt on ${live.trackingId}; it belongs to the interrupted turn`,
       );
       return;
     }

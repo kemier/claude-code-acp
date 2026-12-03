@@ -297,6 +297,57 @@ describe("ClaudeRunner", () => {
     });
   });
 
+  describe("persistent resume after an interrupted turn", () => {
+    it("keeps the summary when the interrupted turn's empty result arrives first", async () => {
+      const lines = [
+        JSON.stringify({ type: "result", result: "", session_id: "sess-1" }),
+        JSON.stringify({
+          type: "user",
+          message: { role: "user", content: [{ type: "text", text: "summarize" }] },
+          session_id: "sess-1",
+        }),
+        JSON.stringify({
+          type: "assistant",
+          message: { content: [{ type: "text", text: "the summary" }] },
+          session_id: "sess-1",
+        }),
+        JSON.stringify({ type: "result", result: "the summary", session_id: "sess-1" }),
+      ];
+      mockSpawn.mockReturnValue(createStdinMockProcess(lines) as any);
+
+      const result = await runner.continueSessionStreaming(
+        "sess-1",
+        "summarize",
+        () => {},
+        "tracking-1",
+      );
+
+      expect(result.text).toBe("the summary");
+      expect(result.sessionId).toBe("sess-1");
+    });
+
+    it("still accepts a result once the submitted prompt has started", async () => {
+      const lines = [
+        JSON.stringify({
+          type: "assistant",
+          message: { content: [{ type: "text", text: "the summary" }] },
+          session_id: "sess-2",
+        }),
+        JSON.stringify({ type: "result", result: "the summary", session_id: "sess-2" }),
+      ];
+      mockSpawn.mockReturnValue(createStdinMockProcess(lines) as any);
+
+      const result = await runner.continueSessionStreaming(
+        "sess-2",
+        "summarize",
+        () => {},
+        "tracking-2",
+      );
+
+      expect(result.text).toBe("the summary");
+    });
+  });
+
   describe("compact_boundary parsing", () => {
     it("forwards the CLI's compact_boundary frame as a typed event", async () => {
       const lines = [
