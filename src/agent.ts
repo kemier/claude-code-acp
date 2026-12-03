@@ -3469,30 +3469,55 @@ export function createClaudeCodeAgent(
       }
       // The live process was spawned with the normal 32k output cap. A
       // prompt-too-long recovery must spawn the summary under a smaller cap
-      // or the CLI rejects it the same way.
-      if (summaryMaxOutputTokens !== undefined) {
-        runner.setSpawnEnvOverlay({
-          CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(summaryMaxOutputTokens),
-        });
+      // or the CLI rejects it the same way. requestSummary applies that cap
+      // only for the summary spawn, then clears it before the fresh session.
+      const requestSummary = async (maxOut: number | undefined): Promise<string> => {
+        if (maxOut !== undefined) {
+          runner.setSpawnEnvOverlay({
+            CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOut),
+          });
+        }
+        try {
+          const result = await runner.continueSessionStreaming(
+            claudeSid,
+            compactPrompt,
+            () => {}, // no streaming events for compact
+            sessionId,
+            modelOverride,
+            effectiveEffort,
+            store.getMcpServers(sessionId),
+          );
+          return (result.text ?? "").trim();
+        } finally {
+          if (maxOut !== undefined) runner.setSpawnEnvOverlay(undefined);
+        }
+      };
+      let summary = await requestSummary(summaryMaxOutputTokens);
+      // The CLI preflight answers with the sentence "Prompt is too long"
+      // when prompt + max output + the 13k buffer exceed the window. That
+      // sentence is not a summary — seeding a fresh session with it is what
+      // shows "Previous conversation summary: Prompt is too long".
+      if (isPromptTooLongMessage(summary)) {
+        const last = sessionLastUsage.get(sessionId);
+        const usedTokens = last ? last.input_tokens + last.output_tokens : 0;
+        const fitted = summaryOutputCapForOverflow(usedTokens, modelOverride);
+        const cap =
+          summaryMaxOutputTokens !== undefined && summaryMaxOutputTokens <= fitted
+            ? Math.min(summaryMaxOutputTokens, 2048)
+            : fitted;
+        if (summaryMaxOutputTokens === undefined || cap < summaryMaxOutputTokens) {
+          logger.info(
+            `Summary prompt is too long for session ${sessionId}; retrying with max output ${cap}`,
+          );
+          runner.discardLiveSession(sessionId);
+          summary = await requestSummary(cap);
+        }
       }
-      let result;
-      try {
-        result = await runner.continueSessionStreaming(
-          claudeSid,
-          compactPrompt,
-          () => {}, // no streaming events for compact
-          sessionId,
-          modelOverride,
-          effectiveEffort,
-          store.getMcpServers(sessionId),
-        );
-      } finally {
-        if (summaryMaxOutputTokens !== undefined) runner.setSpawnEnvOverlay(undefined);
-      }
-      const summary = (result.text ?? "").trim();
-      if (!summary) {
+      if (!summary || isPromptTooLongMessage(summary)) {
         throw new Error(
-          "Compaction summary was empty; the interrupted turn did not produce one",
+          isPromptTooLongMessage(summary)
+            ? "Compaction summary was rejected: Prompt is too long"
+            : "Compaction summary was empty; the interrupted turn did not produce one",
         );
       }
       // Now clear the old session and start fresh with the summary.

@@ -39,6 +39,10 @@ let steerToInject: { text: string } | null = null;
 // agent's extNotification with the right session id.
 let capturedAgentRef: any = null;
 let capturedSessionRef: string | null = null;
+// How many "concise summary" requests should come back as the CLI preflight
+// sentence instead of a real summary. 1 = retry succeeds; 2 = retry also fails.
+let summaryTooLongLeft = 0;
+const capturedSeeds: string[] = [];
 
 vi.mock("../src/claude-runner.js", () => {
   const MockClaudeRunner = vi.fn().mockImplementation(function (this: any) {
@@ -54,6 +58,7 @@ vi.mock("../src/claude-runner.js", () => {
       async (_cwd: string, _prompt: string, onEvent: (e: any) => void) => {
         capturedOnEvent = onEvent;
         capturedPrompt = _prompt;
+        capturedSeeds.push(_prompt);
         // Premature-end_turn fixture: emit a subagent (Task) tool_use with no
         // <task-notification>, so the turn ends with the subagent still
         // pending. Consumed once, then the auto-follow-up / steer-drain turns
@@ -173,6 +178,10 @@ vi.mock("../src/claude-runner.js", () => {
           onEvent({ type: "result", text: "Heap snapshot written to: /tmp/x.heapsnapshot", stopReason: null, usage: undefined });
           return { text: "", sessionId: "claude-uuid-abc" };
         }
+        if (_prompt.includes("concise summary") && summaryTooLongLeft > 0) {
+          summaryTooLongLeft -= 1;
+          return { text: "Prompt is too long", sessionId: "claude-uuid-abc" };
+        }
         onEvent({ type: "assistant", apiCallIndex: 0 });
         onEvent({ type: "text_delta", text: "continued", fromAssistantBlock: true });
         onEvent({ type: "result", usage: { input_tokens: 10, output_tokens: 5 } });
@@ -227,6 +236,8 @@ describe("slash commands & estimator", () => {
     vi.clearAllMocks();
     capturedOnEvent = null;
     capturedPrompt = null;
+    capturedSeeds.length = 0;
+    summaryTooLongLeft = 0;
     conn = createMockConnection();
     agent = createClaudeCodeAgent(conn);
     await agent.initialize({
@@ -572,6 +583,29 @@ describe("slash commands & estimator", () => {
     expect(messages.some((m: string) => m.trim() === "Prompt is too long")).toBe(false);
     expect(capturedPrompt).toContain("Context was compacted");
     expect(res.stopReason).toBe("end_turn");
+  });
+
+  it("does not seed a fresh session with the Prompt is too long sentence", async () => {
+    summaryTooLongLeft = 1;
+    const sid = await newSession();
+    await prompt(sid, "__prompt_too_long__");
+
+    const seed = capturedSeeds.find((p) => p.includes("Previous conversation summary"));
+    expect(seed).toBeTruthy();
+    expect(seed).toContain("continued");
+    expect(seed).not.toContain("Prompt is too long");
+  });
+
+  it("fails compaction when the summary retry is also Prompt is too long", async () => {
+    summaryTooLongLeft = 2;
+    const sid = await newSession();
+    await prompt(sid, "__prompt_too_long__");
+
+    const titles = (conn.sessionUpdate as any).mock.calls
+      .map((c: any) => c[0]?.update?.title)
+      .filter((t: unknown) => typeof t === "string");
+    expect(titles.some((t: string) => t.startsWith("Compaction failed"))).toBe(true);
+    expect(capturedSeeds.some((p) => p.includes("Previous conversation summary"))).toBe(false);
   });
 
   it("surfaces an error_max_turns result to the user instead of a silent end_turn", async () => {
