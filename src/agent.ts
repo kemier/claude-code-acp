@@ -1474,6 +1474,12 @@ function sendEstimatedUsage(
   sessionId: string,
   modelId: string | undefined,
   trailingOutput = 0,
+  breakdown?: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheCreation?: number;
+  },
 ): void {
   const contextWindow = getContextWindowForModel(modelId);
   const estimated = estimator.getEstimatedTokens() + Math.max(0, trailingOutput);
@@ -1485,6 +1491,17 @@ function sendEstimatedUsage(
       sessionUpdate: "usage_update",
       used: capped,
       size: contextWindow,
+      // Per-call token breakdown (additive; older clients ignore unknown
+      // fields). Tracing stamps these onto the iteration's generation span so
+      // Langfuse can compute cost for IDE-hosted sessions.
+      ...(breakdown
+        ? {
+            inputTokens: breakdown.input,
+            outputTokens: breakdown.output,
+            cacheReadInputTokens: breakdown.cacheRead,
+            cacheCreationInputTokens: breakdown.cacheCreation,
+          }
+        : {}),
     } as any,
   }).catch(() => {
     // Best effort — don't fail the turn.
@@ -4168,6 +4185,14 @@ export function createClaudeCodeAgent(
         sessionId,
         runModelResolved,
         ctxEstimator.hasRealTokens() ? lastRealOutputTokens : 0,
+        event.usage
+          ? {
+              input: event.usage.input_tokens,
+              output: event.usage.output_tokens,
+              cacheRead: event.usage.cache_read_input_tokens,
+              cacheCreation: event.usage.cache_creation_input_tokens,
+            }
+          : undefined,
       );
       // NOTE: do NOT reset streamedTextThisMessage here. The `assistant`        // event fires at the START of the final assistant block (after the
       // per-token content_block_delta stream for the same message already
@@ -4201,6 +4226,12 @@ export function createClaudeCodeAgent(
           sessionId,
           runModelResolved,
           lastRealOutputTokens,
+          {
+            input: event.usage.input_tokens,
+            output: event.usage.output_tokens,
+            cacheRead: event.usage.cache_read_input_tokens,
+            cacheCreation: event.usage.cache_creation_input_tokens,
+          },
         );
         // Auto-compact used to wait until the turn returned. A long tool loop
         // can sit past the threshold for the whole turn. Interrupt this CLI
