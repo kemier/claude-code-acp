@@ -4363,6 +4363,18 @@ export function createClaudeCodeAgent(
                   sessionUpdate: "tool_call_update",
                   toolCallId: acpCallId,
                   status: "completed",
+                  // Observability: carry the tool-result text (truncated) so
+                  // ACP clients (vscode-acp → Langfuse Output panel) can show
+                  // what the tool returned. Single-result events only — when
+                  // several results share one event the text cannot be split
+                  // per tool_use_id, so those stay as before.
+                  ...(event.toolResultIds.length === 1 && event.text
+                    ? {
+                        content: [
+                          { type: "content", content: { type: "text", text: event.text.slice(0, 4096) } },
+                        ],
+                      }
+                    : {}),
                 } as any,
               })
               .catch(() => {});
