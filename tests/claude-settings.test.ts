@@ -23,6 +23,7 @@ import {
   getDefaultEndpointId,
   getDefaultModelFromSettings,
   buildEndpointSpawnEnv,
+  buildClientIdentityEnv,
   findAcpEndpoint,
   loadClaudeSettingsEnv,
   clearClaudeSettingsCache,
@@ -312,3 +313,91 @@ describe("model picker from settings", () => {
   });
 });
 
+
+describe("buildClientIdentityEnv", () => {
+  // Isolate from the developer's real ~/.config/langfuse/env and shell keys.
+  const SAVED: Record<string, string | undefined> = {};
+  const KEYS = [
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_HOST",
+    "CLAUDE_ACP_CLIENT_ID",
+    "CLAUDE_ACP_LANGFUSE_ENV_FILE",
+  ];
+  beforeEach(() => {
+    for (const k of KEYS) {
+      SAVED[k] = process.env[k];
+      delete process.env[k];
+    }
+    // Point the env-file loader at a path that cannot exist: every test in
+    // this block then runs with file-based credentials disabled unless it
+    // explicitly writes one.
+    process.env.CLAUDE_ACP_LANGFUSE_ENV_FILE = join(projectDir, "no-such-env");
+  });
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (SAVED[k] === undefined) delete process.env[k];
+      else process.env[k] = SAVED[k];
+    }
+  });
+
+  it("always emits the attribution header, newline-separated", () => {
+    const env = buildClientIdentityEnv();
+    const headers = env.ANTHROPIC_CUSTOM_HEADERS;
+    expect(headers).toBeDefined();
+    const lines = headers!.split("\n");
+    expect(lines[0]).toBe("X-Client-Name: claude-code-acp");
+    expect(lines[1]).toMatch(/^X-Client-Id: [0-9a-f]{8}$/);
+    // No Langfuse credentials → no telemetry keys at all.
+    expect(Object.keys(env).some((k) => k.startsWith("OTEL_"))).toBe(false);
+    expect(env.CLAUDE_CODE_ENABLE_TELEMETRY).toBeUndefined();
+  });
+
+  it("honours a safe CLAUDE_ACP_CLIENT_ID and rejects unsafe ones", () => {
+    process.env.CLAUDE_ACP_CLIENT_ID = "test0001";
+    expect(buildClientIdentityEnv().ANTHROPIC_CUSTOM_HEADERS).toContain(
+      "X-Client-Id: test0001",
+    );
+    process.env.CLAUDE_ACP_CLIENT_ID = "bad/id";
+    expect(buildClientIdentityEnv().ANTHROPIC_CUSTOM_HEADERS).toMatch(
+      /^X-Client-Name: claude-code-acp\nX-Client-Id: [0-9a-f]{8}$/,
+    );
+  });
+
+  it("emits Langfuse telemetry env when both keys resolve", () => {
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-lf-test";
+    process.env.LANGFUSE_SECRET_KEY = "sk-lf-test";
+    process.env.LANGFUSE_HOST = "http://127.0.0.1:3000";
+    const env = buildClientIdentityEnv();
+    expect(env.CLAUDE_CODE_ENABLE_TELEMETRY).toBe("1");
+    expect(env.OTEL_METRICS_EXPORTER).toBe("otlp");
+    // Langfuse v4 (events_only) has no OTLP logs route — logs stay off.
+    expect(env.OTEL_LOGS_EXPORTER).toBe("none");
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(
+      "http://127.0.0.1:3000/api/public/otel",
+    );
+    const token = Buffer.from("pk-lf-test:sk-lf-test").toString("base64");
+    expect(env.OTEL_EXPORTER_OTLP_HEADERS).toContain(`Authorization=Basic ${token}`);
+    // Attribution still present alongside telemetry.
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toContain("X-Client-Name: claude-code-acp");
+  });
+
+  it("reads credentials from the env file when the shell has none", () => {
+    const file = join(projectDir, "langfuse-env");
+    writeFileSync(
+      file,
+      "LANGFUSE_PUBLIC_KEY=pk-lf-file\nLANGFUSE_SECRET_KEY=sk-lf-file\nLANGFUSE_HOST=https://lf.example.com\n",
+    );
+    process.env.CLAUDE_ACP_LANGFUSE_ENV_FILE = file;
+    const env = buildClientIdentityEnv();
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(
+      "https://lf.example.com/api/public/otel",
+    );
+  });
+
+  it("stays silent when only one key is set", () => {
+    process.env.LANGFUSE_PUBLIC_KEY = "pk-lf-half";
+    const env = buildClientIdentityEnv();
+    expect(Object.keys(env).some((k) => k.startsWith("OTEL_"))).toBe(false);
+  });
+});

@@ -13,6 +13,7 @@
  * `~/.claude/settings.json` the single place to configure this behaviour.
  */
 
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -343,6 +344,106 @@ export function buildEndpointSpawnEnv(
   if (getClaudeEnv("CLAUDE_SLOT_CACHE_ENABLED") === "true") {
     out.CLAUDE_LLAMA_SERVER_URL = ep.baseUrl;
   }
+  return out;
+}
+
+// ─── Client attribution + Langfuse telemetry ────────────────────────────────
+
+/** Random fallback for the per-process client instance id (cached). */
+let randomFallbackId: string | undefined;
+
+/**
+ * Per-adapter-process client instance id: `CLAUDE_ACP_CLIENT_ID` when it is
+ * a safe token (tests / multi-instance), else a stable random 8-hex id.
+ * Shape-constrained like the proxy-side sanitizer: no `/`, `[`, `]`
+ * (log-line and tag separators downstream).
+ */
+function clientInstanceId(): string {
+  const fromEnv = (process.env.CLAUDE_ACP_CLIENT_ID || "").trim();
+  if (/^[A-Za-z0-9_-]{1,16}$/.test(fromEnv)) return fromEnv;
+  randomFallbackId ??= randomUUID().slice(0, 8);
+  return randomFallbackId;
+}
+
+/** Unified Langfuse credential file (written once, shared by all clients). */
+function langfuseEnvFilePath(): string {
+  return (
+    process.env.CLAUDE_ACP_LANGFUSE_ENV_FILE?.trim() ||
+    join(homedir(), ".config", "langfuse", "env")
+  );
+}
+
+const langfuseFileCache = new Map<string, Record<string, string>>();
+
+function readLangfuseEnvFile(): Record<string, string> {
+  const path = langfuseEnvFilePath();
+  const cached = langfuseFileCache.get(path);
+  if (cached) return cached;
+  const out: Record<string, string> = {};
+  try {
+    for (const raw of readFileSync(path, "utf8").split("\n")) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    }
+  } catch {
+    /* missing/unreadable file = no file-based credentials */
+  }
+  langfuseFileCache.set(path, out);
+  return out;
+}
+
+/** Langfuse var resolution: settings.env → process.env → env file. */
+function resolveLangfuseVar(key: string): string {
+  return (
+    getClaudeEnv(key)?.trim() || readLangfuseEnvFile()[key]?.trim() || ""
+  );
+}
+
+/**
+ * Env block merged into EVERY Claude CLI spawn (claude-runner `sanitizeEnv`):
+ *
+ * 1. **Client attribution** — `ANTHROPIC_CUSTOM_HEADERS` carries
+ *    `X-Client-Name: claude-code-acp` + a per-process `X-Client-Id`;
+ *    responses-vllm-proxy prints both in every log line and OTel span
+ *    (`client.name` / `client.id`). The CLI parses this env as
+ *    NEWLINE-separated `Name: Value` pairs — commas/semicolons are NOT
+ *    delimiters (verified empirically against claude 2.x: the whole
+ *    remainder becomes a single header value).
+ * 2. **Langfuse OTLP telemetry** (metrics + logs) — enabled when both
+ *    LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY resolve. Documented
+ *    Langfuse ↔ Claude Code integration; Langfuse v4 ingests via OTLP only.
+ *    Point `CLAUDE_ACP_LANGFUSE_ENV_FILE` elsewhere (or unset the keys) to
+ *    disable in tests.
+ */
+export function buildClientIdentityEnv(): Record<string, string> {
+  const out: Record<string, string> = {
+    ANTHROPIC_CUSTOM_HEADERS:
+      `X-Client-Name: claude-code-acp\nX-Client-Id: ${clientInstanceId()}`,
+  };
+  const public_ = resolveLangfuseVar("LANGFUSE_PUBLIC_KEY");
+  const secret = resolveLangfuseVar("LANGFUSE_SECRET_KEY");
+  if (!public_ || !secret) return out;
+  const host =
+    resolveLangfuseVar("LANGFUSE_HOST") ||
+    resolveLangfuseVar("LANGFUSE_BASE_URL") ||
+    "https://cloud.langfuse.com";
+  const base = host.replace(/\/+$/, "");
+  const token = Buffer.from(`${public_}:${secret}`).toString("base64");
+  out.CLAUDE_CODE_ENABLE_TELEMETRY = "1";
+  out.OTEL_METRICS_EXPORTER = "otlp";
+  // Langfuse v4 (events_only) serves OTLP traces+metrics but NOT logs
+  // (POST /api/public/otel/v1/logs → Next.js 404). Exporting logs would
+  // spam 404s every interval; metrics carry the token/cost signal Langfuse
+  // consumes, so logs stay off unless the deployment grows a logs route.
+  out.OTEL_LOGS_EXPORTER = "none";
+  out.OTEL_EXPORTER_OTLP_PROTOCOL = "http/protobuf";
+  out.OTEL_EXPORTER_OTLP_ENDPOINT = base.endsWith("/api/public/otel")
+    ? base
+    : `${base}/api/public/otel`;
+  out.OTEL_EXPORTER_OTLP_HEADERS = `Authorization=Basic ${token},x-langfuse-ingestion-version=4`;
   return out;
 }
 

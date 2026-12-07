@@ -3,6 +3,7 @@ import { writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AgentConfig, loadConfig } from "./config.js";
+import { buildClientIdentityEnv } from "./claude-settings.js";
 import { logger } from "./logger.js";
 
 export interface McpServerConfig {
@@ -737,10 +738,16 @@ export class ClaudeRunner {
     // routes through our CCR gateway → ericai-proxy → EricAI vLLM.
     // The original code deleted these to force subscription auth, but
     // in our setup we use API key auth via the proxy chain.
-    // endpointEnv (selected Strata host) overlays process.env so the
-    // dual-boot Windows/Ubuntu picker can switch ANTHROPIC_BASE_URL per turn.
-    // spawnEnvOverlay is last so a one-shot max-output cap wins.
-    const env = { ...process.env, ...this.endpointEnv, ...this.spawnEnvOverlay };
+    // clientIdentityEnv (X-Client-* attribution + Langfuse telemetry) sits
+    // above process.env so every spawn carries the attribution; endpointEnv
+    // (selected Strata host) still wins over it, and spawnEnvOverlay is last
+    // so a one-shot max-output cap wins.
+    const env = {
+      ...process.env,
+      ...buildClientIdentityEnv(),
+      ...this.endpointEnv,
+      ...this.spawnEnvOverlay,
+    };
     // Never leak the parent Claude Code session into the spawned CLI: claude
     // refuses to run nested when CLAUDECODE is set ("Claude Code cannot be
     // launched inside another Claude Code session", exit code 1). This hits
