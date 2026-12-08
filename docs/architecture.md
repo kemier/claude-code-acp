@@ -97,6 +97,31 @@ The bridge parses Claude Code's NDJSON (`--output-format stream-json`) line by l
 2. `assistant` message with `tool_use` content → `session/update` with `tool_call`
 3. `result` event → extract final text and session UUID
 
+### Session continuity & KV cache
+
+Session identity and KV (prompt-prefix) continuity are owned by two separate
+mechanisms; the bridge deliberately contains no KV cache of its own.
+
+- **Identity/history**: Claude Code's native `--resume <uuid>`. The UUID is
+  captured from the first stream event of a turn, so cancels and respawns never
+  lose it; a respawn writes into a fresh process with `--resume` instead of
+  replaying history through the adapter.
+- **KV (prefix) cache**: the backend's conversation cache (strata: parked
+  conversation snapshots with `--conversation-spill-persist` surviving restarts
+  and `--conversation-cache-min-tokens` keeping small side requests from
+  evicting long conversations). A respawn's first request replays the same
+  prefix and hits that cache; a prefix divergence (e.g. a collaboration-mode
+  switch changing the system prompt) is a genuine cache miss and costs one
+  full prefill — inherent to prefix caching, not a bridge bug.
+- **Live-process reuse**: when the spawn key (model/effort/permission mode/
+  base URL) is unchanged, the existing CLI process is reused without
+  `--resume` ("prefix stays cached"). A spawn-key mismatch respawns instead;
+  `onRespawnGuard` gives background bash commands a bounded drain window
+  first, since the respawn SIGTERMs the old process tree.
+- **Retired**: the old `slot-cache.ts` (llama-server `/slots` KV save/restore)
+  was removed — its envs were never set and strata implements no
+  `--slot-save-path`, so it could never persist against our backend.
+
 Partial lines are buffered until a complete newline-terminated JSON line is received.
 
 ### MCP Server Passthrough
