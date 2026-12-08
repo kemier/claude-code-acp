@@ -32,7 +32,6 @@ import { buildMidTurnModeChangeNotice, shouldAnnounceModeChange } from "./plan-m
 import { PlanModeToolXmlFilter, type PlanModeToolCall } from "./plan-mode-tool-xml.js";
 import { ClaudeRunner, isProxyBaseUrl, type StreamEvent, type McpServerConfig } from "./claude-runner.js";
 import { logger } from "./logger.js";
-import { saveSessionSlot, tryRestoreSlot } from "./slot-cache.js";
 import {
   buildEndpointSpawnEnv,
   findAcpEndpoint,
@@ -2165,6 +2164,18 @@ export function createClaudeCodeAgent(
   const store = new SessionStore();
   goalStore = store;
   const runner = new ClaudeRunner();
+  // A spawn-key mismatch (e.g. switching collaboration mode) respawns the CLI
+  // with --resume, which SIGTERMs the old process tree — including any
+  // background bash it hosts. Give pending background commands a bounded
+  // window to finish before the respawn pulls the rug out.
+  runner.onRespawnGuard = async (trackingId: string) => {
+    const drained = await awaitBackgroundBashDrain(trackingId, 30_000);
+    if (!drained) {
+      logger.warn(
+        `[agent-cli-acp] background bash still running 30s after drain window for ${trackingId}; it dies with the respawned process`,
+      );
+    }
+  };
   const cancelledSessions = new Set<string>();
   // A queued steer carries its text PLUS any image content blocks the client
   // attached (session/steer now carries `images` ACP blocks). Images are
@@ -2368,6 +2379,15 @@ export function createClaudeCodeAgent(
   // holds a turn open and the real notification is absorbed into it.
   // Maps sessionId → (Claude tool_use_id → { acpCallId, command, startedAt }).
   const sessionBackgroundBash = new Map<string, Map<string, { acpCallId: string; command: string; startedAt: number }>>();
+  /** Poll until the session's background bash entries drain (notifications
+   *  delete them) or the bound expires. Returns true when drained. */
+  async function awaitBackgroundBashDrain(sessionId: string, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while ((sessionBackgroundBash.get(sessionId)?.size ?? 0) > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return (sessionBackgroundBash.get(sessionId)?.size ?? 0) === 0;
+  }
   // sessionId → true once loadSession's transcript replay has rehydrated
   // sessionBackgroundBash for it. Lets /ps tell a resumed session's empty
   // tracker apart from a fresh session's empty tracker — see the /ps
@@ -5470,9 +5490,6 @@ const drainSteerQueue = async (): Promise<void> => {
           _earlyCancelledGoal.timeUsedSeconds += _earlyTurnElapsed;
           void publishGoalSnapshot(sessionId, connection).catch(() => {});
         }
-        // Persist the partial turn's KV prefix so the next resume skips the
-        // cold prefill (mirrors the cancel path in the catch below).
-        saveSessionSlot(sessionId);
         return { stopReason: "cancelled" };
       }
 
@@ -6179,7 +6196,6 @@ const drainSteerQueue = async (): Promise<void> => {
       cancelledGen.delete(sessionId);
       if (inFlightGen.get(sessionId) === promptGen) inFlightGen.delete(sessionId);
       logger.info(`Prompt cancelled for session ${sessionId}`);
-      saveSessionSlot(sessionId);
       return { stopReason: "cancelled" };
     };
     // A cancel that landed during compaction or the goal snapshot must not
@@ -6306,7 +6322,6 @@ const drainSteerQueue = async (): Promise<void> => {
     if (isCancelledForGen(sessionId, promptGen)) {
       return ackCancel();
     }
-    saveSessionSlot(sessionId);
     return { stopReason: "end_turn", usage: (lastUsage as any) ? { inputTokens: (lastUsage as any).input_tokens ?? 0, outputTokens: (lastUsage as any).output_tokens ?? 0, totalTokens: ((lastUsage as any).input_tokens ?? 0) + ((lastUsage as any).output_tokens ?? 0) } : undefined };
   } catch (err) {
     // The turn is unwinding (cancel or failure) — no watchdog may fire
@@ -6330,10 +6345,9 @@ const drainSteerQueue = async (): Promise<void> => {
         _cancelledGoal.timeUsedSeconds += _turnElapsed;
         void publishGoalSnapshot(sessionId, connection).catch(() => {});
       }
-      // A cancelled turn still leaves the full prompt prefix in the slot's
-      // KV — persisting it lets the next resume skip the cold prefill even
-      // though this turn never completed.
-      saveSessionSlot(sessionId);
+      // A cancelled turn still leaves the conversation state in the store;
+      // the KV-prefix save that used to live here was retired with slot-cache
+      // (strata's conversation cache owns KV persistence now).
       return { stopReason: "cancelled" };
     }
 
@@ -6462,9 +6476,6 @@ const drainSteerQueue = async (): Promise<void> => {
      params: LoadSessionRequest
    ): Promise<LoadSessionResponse> {
      const { sessionId } = params;
-
-    // Best-effort KV cache restore before any replay — see slot-cache.ts.
-    await tryRestoreSlot(sessionId);
 
      // The agent is respawned per client session (and on window reload), so a
      // session the client is resuming may not be in this process's map. The

@@ -233,6 +233,13 @@ export class ClaudeRunner {
    */
   private cancelledProcesses = new Set<string>();
   /**
+   * Optional hook awaited right before a spawn-key-mismatch respawn drops the
+   * live session (which SIGTERMs the old process tree). The agent wires it to
+   * a bounded background-bash drain so a mode switch does not kill commands
+   * still running in the CLI being replaced.
+   */
+  onRespawnGuard?: (trackingId: string) => Promise<void>;
+  /**
    * Pending SIGINT→SIGTERM escalation timers, keyed by trackingId. cancel()
    * sends SIGINT first (a gentle turn interrupt that Claude Code's interactive
    * mode handles); if the process has not exited within the grace window, the
@@ -1060,7 +1067,7 @@ export class ClaudeRunner {
    * conversation (first prompt, or the post-compact session) and retires
    * whatever process this tracking id was holding.
    */
-  private runPersistentTurn(opts: {
+  private async runPersistentTurn(opts: {
     trackingId: string;
     cwd: string | undefined;
     resumeId: string | undefined;
@@ -1092,7 +1099,10 @@ export class ClaudeRunner {
     }
     const cwd = opts.cwd ?? existing?.cwd ?? this.lastLiveCwd.get(opts.trackingId);
     if (cwd) this.lastLiveCwd.set(opts.trackingId, cwd);
-    if (existing) this.dropLiveSession(opts.trackingId);
+    if (existing) {
+      if (this.onRespawnGuard) await this.onRespawnGuard(opts.trackingId);
+      this.dropLiveSession(opts.trackingId);
+    }
 
     const args = this.buildStreamJsonArgsWithMcp(
       opts.resumeId,

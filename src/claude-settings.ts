@@ -316,9 +316,8 @@ export function getDefaultEndpointId(): string | undefined {
 }
 
 /**
- * Spawn-env overrides for a picker selection. Sets ANTHROPIC_BASE_URL / MODEL
- * (and CLAUDE_LLAMA_SERVER_URL when slot-cache is on). Returns null when the
- * value is not an acpEndpoints id.
+ * Spawn-env overrides for a picker selection. Sets ANTHROPIC_BASE_URL / MODEL.
+ * Returns null when the value is not an acpEndpoints id.
  *
  * Claude Code applies settings.json `env` over inherited process env — so
  * ANTHROPIC_BASE_URL must NOT remain in settings.env when using acpEndpoints,
@@ -340,9 +339,6 @@ export function buildEndpointSpawnEnv(
   // keep it out of the env block and let the endpoint decide per session.
   if (ep.subagentModel) {
     out.CLAUDE_CODE_SUBAGENT_MODEL = ep.subagentModel;
-  }
-  if (getClaudeEnv("CLAUDE_SLOT_CACHE_ENABLED") === "true") {
-    out.CLAUDE_LLAMA_SERVER_URL = ep.baseUrl;
   }
   return out;
 }
