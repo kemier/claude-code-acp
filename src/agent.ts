@@ -3378,7 +3378,13 @@ export function createClaudeCodeAgent(
     toolCallId: string,
     phase: "start" | "completed" | "failed",
     detail?: string,
+    stats?: Record<string, unknown>,
   ): Promise<void> {
+    // stats (compactTrigger / compactPreTokens / compactPostTokens /
+    // compactSummary) ride along in _meta so downstream OTel consumers
+    // (vscode-acp) can render the compaction as a graph node with its
+    // summary — see otelCompactionStart/End there.
+    const meta = { contextCompaction: true, ...(stats ?? {}) };
     const update =
       phase === "start"
         ? {
@@ -3387,7 +3393,7 @@ export function createClaudeCodeAgent(
             kind: "other",
             title: "Context compacting",
             status: "in_progress",
-            _meta: { contextCompaction: true },
+            _meta: meta,
           }
         : {
             sessionUpdate: "tool_call_update",
@@ -3399,7 +3405,7 @@ export function createClaudeCodeAgent(
                 ? "Context compacted"
                 : `Compaction failed${detail ? `: ${detail}` : ""}`,
             status: phase === "completed" ? "completed" : "failed",
-            _meta: { contextCompaction: true },
+            _meta: meta,
           };
     await connection
       .sessionUpdate({ sessionId, update: update as any })
@@ -3584,7 +3590,9 @@ export function createClaudeCodeAgent(
       // client renders the notice text itself, so nothing is sent as assistant
       // text (which is what previously got concatenated onto the prior reply).
       if (!skipCompleted) {
-        await emitCompactionLifecycle(connection, sessionId, compactionId, "completed");
+        await emitCompactionLifecycle(connection, sessionId, compactionId, "completed", undefined, {
+          compactSummary: summary,
+        });
         // Repaint the client's context ring with the post-compaction estimate.
         // The ring is fed ONLY by usage_update frames, and manual /compact has
         // no continuation turn that would send one — without this frame the
@@ -4545,6 +4553,12 @@ export function createClaudeCodeAgent(
       sessionId,
       `compaction_${++compactionCounter}`,
       "completed",
+      undefined,
+      {
+        compactTrigger: event.compactTrigger,
+        compactPreTokens: event.compactPreTokens,
+        compactPostTokens: event.compactPostTokens,
+      },
     );
     const postWindow = getContextWindowForModel(runModelResolved);
     if (postWindow > 0) {
