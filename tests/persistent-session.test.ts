@@ -25,6 +25,30 @@ function createPersistentProc(): ChildProcess & { stdout: EventEmitter; stdin: {
   return proc as any;
 }
 
+/**
+ * The CLI echoes the prompt it accepted as a `user` line before it streams the
+ * answer. That echo is what moves the turn out of `awaiting`: a `result` that
+ * arrives while the phase is still `awaiting` is treated as the residue of an
+ * earlier turn (a drained task-notification, or the turn SIGINT just killed)
+ * and is discarded on purpose — see `noteLiveTurnPhase`/`consumeLiveLine`.
+ *
+ * The fixtures below therefore have to speak the same protocol as the real CLI.
+ * Emitting only a `result` (what these tests used to do) makes the runner drop
+ * it, which is correct behaviour, not a hang in the code under test.
+ */
+function promptEcho(text: string, sessionId = "sid-1"): string {
+  return JSON.stringify({
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text }] },
+    parent_tool_use_id: null,
+    session_id: sessionId,
+  });
+}
+
+function resultLine(result: string, sessionId = "sid-1"): string {
+  return JSON.stringify({ type: "result", subtype: "success", result, session_id: sessionId });
+}
+
 describe("persistent Claude process", () => {
   let runner: ClaudeRunner;
 
@@ -43,10 +67,7 @@ describe("persistent Claude process", () => {
     expect(firstArgs).toContain("--input-format");
     expect(firstArgs).not.toContain("--resume");
 
-    proc.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "result", result: "hello", session_id: "sid-1" }) + "\n"),
-    );
+    proc.stdout.emit("data", Buffer.from(`${promptEcho("hi")}\n${resultLine("hello")}\n`));
     await expect(first).resolves.toEqual({ text: "hello", sessionId: "sid-1" });
 
     const second = runner.continueSessionStreaming("sid-1", "next", () => {}, "acp-1");
@@ -56,10 +77,7 @@ describe("persistent Claude process", () => {
     expect(lines).toHaveLength(2);
     expect(lines[1].message.content).toEqual([{ type: "text", text: "next" }]);
 
-    proc.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "result", result: "ok2", session_id: "sid-1" }) + "\n"),
-    );
+    proc.stdout.emit("data", Buffer.from(`${promptEcho("next")}\n${resultLine("ok2")}\n`));
     await expect(second).resolves.toEqual({ text: "ok2", sessionId: "sid-1" });
     expect(runner.isRunning("acp-1")).toBe(false);
   });
@@ -70,10 +88,7 @@ describe("persistent Claude process", () => {
     mockSpawn.mockReturnValueOnce(firstProc as any).mockReturnValueOnce(secondProc as any);
 
     const first = runner.startSessionStreaming("/tmp/repo", "hi", () => {}, "acp-1");
-    firstProc.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "result", result: "hello", session_id: "sid-1" }) + "\n"),
-    );
+    firstProc.stdout.emit("data", Buffer.from(`${promptEcho("hi")}\n${resultLine("hello")}\n`));
     await first;
 
     runner.setSessionPermissionMode("read-only");
@@ -84,10 +99,7 @@ describe("persistent Claude process", () => {
     expect(args).toContain("sid-1");
     expect(args).toContain("plan");
 
-    secondProc.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "result", result: "planned", session_id: "sid-1" }) + "\n"),
-    );
+    secondProc.stdout.emit("data", Buffer.from(`${promptEcho("plan")}\n${resultLine("planned")}\n`));
     await expect(second).resolves.toEqual({ text: "planned", sessionId: "sid-1" });
   });
 
@@ -97,10 +109,7 @@ describe("persistent Claude process", () => {
     mockSpawn.mockReturnValueOnce(firstProc as any).mockReturnValueOnce(secondProc as any);
 
     const first = runner.startSessionStreaming("/tmp/repo", "hi", () => {}, "acp-1");
-    firstProc.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "result", result: "hello", session_id: "sid-1" }) + "\n"),
-    );
+    firstProc.stdout.emit("data", Buffer.from(`${promptEcho("hi")}\n${resultLine("hello")}\n`));
     await first;
 
     runner.discardLiveSession("acp-1");
@@ -111,10 +120,7 @@ describe("persistent Claude process", () => {
     expect(args).toContain("sid-1");
     expect(mockSpawn.mock.calls[1][2]).toMatchObject({ cwd: "/tmp/repo" });
 
-    secondProc.stdout.emit(
-      "data",
-      Buffer.from(JSON.stringify({ type: "result", result: "summary", session_id: "sid-1" }) + "\n"),
-    );
+    secondProc.stdout.emit("data", Buffer.from(`${promptEcho("summarize")}\n${resultLine("summary")}\n`));
     await expect(second).resolves.toEqual({ text: "summary", sessionId: "sid-1" });
   });
 

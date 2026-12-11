@@ -123,14 +123,35 @@ describe("post-compaction usage_update repaints the context ring", () => {
     const src = readTextFile(resolve(process.cwd(), "src/agent.ts"));
     const fnAt = src.indexOf("async function doCompact(");
     expect(fnAt).toBeGreaterThan(0);
-    const body = src.slice(fnAt, fnAt + 8000);
-    const completedAt = body.indexOf('emitCompactionLifecycle(connection, sessionId, compactionId, "completed")');
-    expect(completedAt).toBeGreaterThan(0);
+    // Two slices instead of one fixed window: doCompact grew past the old
+    // 8000-char assumption when compaction started forwarding its summary, and
+    // a magic length turns every future addition into a test failure that says
+    // nothing about the guard under test.
+    const body = src.slice(fnAt, src.indexOf("async function ", fnAt + 1) >>> 0 || src.length);
+    // Match the CALL, not its final argument list: `completed` now carries the
+    // summary/`_meta` payload, so a literal with a closing paren after
+    // "completed" stopped matching and the assertion failed for the wrong
+    // reason.
+    const completedRe = /emitCompactionLifecycle\(\s*connection,\s*sessionId,\s*compactionId,\s*"completed"/;
+    const completedMatch = completedRe.exec(body);
+    expect(completedMatch).not.toBeNull();
+    const completedAt = completedMatch!.index;
     const usageAt = body.indexOf('sessionUpdate: "usage_update"', completedAt);
     expect(usageAt).toBeGreaterThan(completedAt);
-    const guard = body.slice(Math.max(0, completedAt - 200), completedAt);
-    expect(guard).toContain("if (!skipCompleted) {");
+    // The usage frame must sit inside the same `if (!skipCompleted)` block that
+    // guards the lifecycle frame — that is the whole point: a deferred path
+    // would otherwise repaint the ring with the previous turn's value.
+    const guardAt = body.lastIndexOf("if (!skipCompleted) {", completedAt);
+    expect(guardAt).toBeGreaterThanOrEqual(0);
+    expect(guardAt).toBeLessThan(completedAt);
+    // No SECOND guard between the lifecycle frame and the usage frame: an
+    // inner `if (!skipCompleted)` would mean the two can diverge (ring repainted
+    // while the notice was skipped, or the reverse), which is the double-fire /
+    // stale-ring class of bug this test exists for.
     const between = body.slice(completedAt, usageAt);
-    expect(between.includes("skipCompleted")).toBe(false);
+    expect(between).not.toContain("if (!skipCompleted)");
+    // And it must be reached before the block closes.
+    const closeAt = body.indexOf("\n      }\n", completedAt);
+    expect(closeAt).toBeGreaterThan(usageAt);
   });
 });
