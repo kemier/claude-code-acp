@@ -64,6 +64,7 @@ vi.mock("../src/claude-runner.js", () => {
     this.hasOpenMainTurnStdin = vi.fn().mockReturnValue(false);
     this.isRunning = vi.fn().mockReturnValue(false);
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
   });
   return { ClaudeRunner: MockClaudeRunner };
 });

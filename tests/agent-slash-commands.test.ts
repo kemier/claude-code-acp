@@ -202,6 +202,7 @@ vi.mock("../src/claude-runner.js", () => {
         this.continueSessionStreaming(_sid, (typeof _content?.[0]?.text === "string" ? _content[0].text : ""), _onEvent, _trackingId, _m, _e)
     );
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
     // handleSteer checks whether a turn is active; report idle (the agent's
     // own sessionPromptInFlight set is the authoritative in-flight signal for
     // the steer-queueing decision, so a false here is fine for the test).

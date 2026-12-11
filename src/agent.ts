@@ -234,6 +234,35 @@ export function promptBlocksToText(blocks: ReadonlyArray<PromptContextBlock>): s
   return parts.join("\n\n");
 }
 
+/**
+ * The client's W3C trace context from `session/prompt` `_meta`, as the header
+ * lines to hand every claude spawn of this turn.
+ *
+ * ACP's `_meta` is the only per-turn channel between this adapter and its
+ * client: the client spawns us once, and a turn is not a process, so nothing
+ * per-turn can arrive through the environment. The `_meta` shape is
+ * `{ traceparent, sessionId }` (what vscode-acp's `otelTurnMeta` emits).
+ *
+ * Empty when the client sends nothing or tracing is off there — callers merge
+ * the result unconditionally.
+ */
+function promptTurnPropagation(params: PromptRequest): Record<string, string> {
+  const meta = (params as { _meta?: Record<string, unknown> | null })._meta;
+  const raw = typeof meta?.traceparent === "string" ? meta.traceparent.trim() : "";
+  // W3C: `00-<32 hex>-<16 hex>-<2 hex>`. A malformed value would become a junk
+  // header line on every request, so drop it rather than propagate garbage.
+  if (!/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/.test(raw)) {
+    return {};
+  }
+  const headers: Record<string, string> = { traceparent: raw };
+  const sessionId =
+    typeof meta?.sessionId === "string" ? meta.sessionId.trim() : "";
+  if (sessionId) {
+    headers["x-session-id"] = sessionId;
+  }
+  return headers;
+}
+
 /** Text blocks only, in order. Slash commands are detected from this, not from attached context. */
 function promptProse(blocks: ReadonlyArray<PromptContextBlock>): string {
   return blocks
@@ -3777,7 +3806,11 @@ export function createClaudeCodeAgent(
     midTurnCompactArmed.delete(sessionId);
   };
 
-  const executePrompt = async (sessionId: string, bodyText: string, modelOverride: string | undefined, effectiveEffort: string | undefined, promptImages: import("./claude-runner.js").StdinContentBlock[] = [], promptGen: number = 0): Promise<PromptResponse> => {
+  const executePrompt = async (sessionId: string, bodyText: string, modelOverride: string | undefined, effectiveEffort: string | undefined, promptImages: import("./claude-runner.js").StdinContentBlock[] = [], promptGen: number = 0, turnPropagation: Record<string, string> = {}): Promise<PromptResponse> => {
+    // Applied for the whole turn and cleared in the finally at the end of this
+    // body. Keyed by session inside the runner, so concurrent sessions do not
+    // pick up each other's traceparent.
+    runner.setTurnPropagation(sessionId, turnPropagation);
     // Scheduled when this turn ends with subagents still pending. Run from the
     // post-turn chain AFTER session/prompt returns — awaiting it here is what
     // kept Zed on Generating for the whole follow-up, so Send Now's cancel
@@ -7183,6 +7216,13 @@ const drainSteerQueue = async (): Promise<void> => {
     async prompt(params: PromptRequest): Promise<PromptResponse> {
       logger.debug(`prompt params keys: ${JSON.stringify(Object.keys(params))}`);
       const { sessionId, prompt } = params;
+      // W3C trace context from the ACP client (vscode-acp sends it as
+      // `_meta.traceparent`). It rides ANTHROPIC_CUSTOM_HEADERS into every
+      // claude spawn of this turn, so the proxy's span nests under the client's
+      // turn span instead of starting a trace of its own. Read here, applied
+      // inside executePrompt: prompt() queues work that runs later, and the
+      // span must cover the spawns, not the queueing.
+      const turnPropagation = promptTurnPropagation(params);
 
       if (!store.has(sessionId)) {
         throw RequestError.resourceNotFound(
@@ -7294,8 +7334,8 @@ const drainSteerQueue = async (): Promise<void> => {
       const myGen = (promptGenCounter.get(sessionId) ?? 0) + 1;
       promptGenCounter.set(sessionId, myGen);
       const next = prev.then(
-        () => executePrompt(sessionId, text, modelOverride, effectiveEffort, promptImages, myGen),
-        () => executePrompt(sessionId, text, modelOverride, effectiveEffort, promptImages, myGen)
+        () => executePrompt(sessionId, text, modelOverride, effectiveEffort, promptImages, myGen, turnPropagation),
+        () => executePrompt(sessionId, text, modelOverride, effectiveEffort, promptImages, myGen, turnPropagation)
       );
       // Clear the in-flight flag once executePrompt settles (success or failure).
       // If a newer prompt queued behind this one has already re-added the flag
@@ -7306,6 +7346,10 @@ const drainSteerQueue = async (): Promise<void> => {
       // inFlightGen: only clear it if it still points at THIS prompt's
       // generation (a newer prompt will have overwritten it).
       next.finally(() => {
+        // The turn is over; the next prompt sets its own. Leaving it would let
+        // out-of-turn spawns (background summary, goal check) send a stale
+        // traceparent, which is a wrong span, not merely a missing one.
+        runner.setTurnPropagation(sessionId, undefined);
         sessionPromptInFlight.delete(sessionId);
         if (inFlightGen.get(sessionId) === myGen) {
           inFlightGen.delete(sessionId);

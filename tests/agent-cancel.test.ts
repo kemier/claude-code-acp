@@ -38,6 +38,7 @@ vi.mock("../src/claude-runner.js", () => {
       }
     });
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
     this.writeSteerToMainTurn = vi.fn().mockReturnValue(false);
     this.hasOpenMainTurnStdin = vi.fn().mockReturnValue(false);
     this.startSessionStreamingWithContent = vi.fn().mockImplementation(

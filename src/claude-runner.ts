@@ -273,6 +273,23 @@ export class ClaudeRunner {
     this.sessionPermissionMode = mode;
   }
 
+  /**
+   * W3C trace context for one turn, keyed by the caller's tracking id (the ACP
+   * session id). Keyed, not a single field, because one runner serves every
+   * session and sessions run concurrently: a scalar would stamp the wrong
+   * traceparent on a spawn, which is silently wrong data rather than a loud
+   * failure. Set right before the turn's spawns, cleared when it ends.
+   */
+  private readonly turnPropagation = new Map<string, Record<string, string>>();
+
+  setTurnPropagation(trackingId: string, headers: Record<string, string> | undefined): void {
+    if (!headers || Object.keys(headers).length === 0) {
+      this.turnPropagation.delete(trackingId);
+      return;
+    }
+    this.turnPropagation.set(trackingId, { ...headers });
+  }
+
   constructor(config?: AgentConfig) {
     this.config = config ?? loadConfig();
   }
@@ -679,7 +696,7 @@ export class ClaudeRunner {
         ...this.buildExtraArgs(modelOverride, effortOverride),
         ...mcpArgs,
       ];
-      return this.runJson(args, cwd);
+      return this.runJson(args, cwd, trackingId);
     }
   }
 
@@ -740,7 +757,7 @@ export class ClaudeRunner {
     this.spawnEnvOverlay = overlay;
   }
 
-  private sanitizeEnv(): NodeJS.ProcessEnv {
+  private sanitizeEnv(trackingId?: string): NodeJS.ProcessEnv {
     // Keep ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN so claude CLI
     // routes through our CCR gateway → ericai-proxy → EricAI vLLM.
     // The original code deleted these to force subscription auth, but
@@ -751,7 +768,9 @@ export class ClaudeRunner {
     // so a one-shot max-output cap wins.
     const env = {
       ...process.env,
-      ...buildClientIdentityEnv(),
+      ...buildClientIdentityEnv(
+        trackingId ? this.turnPropagation.get(trackingId) : undefined
+      ),
       ...this.endpointEnv,
       ...this.spawnEnvOverlay,
     };
@@ -1113,7 +1132,7 @@ export class ClaudeRunner {
     logger.debug(`spawn persistent: claude ${maskArgs(args)}`);
     const proc = spawn(this.resolveClaudeBin(), args, {
       cwd,
-      env: this.sanitizeEnv(),
+      env: this.sanitizeEnv(opts.trackingId),
       stdio: ["pipe", "pipe", "pipe"],
       // POSIX: own process group so cancel() can signal(-pgid) the whole
       // tree. On Windows `detached` instead gives the child a fresh console
@@ -1330,13 +1349,14 @@ export class ClaudeRunner {
 
   private runJson(
     args: string[],
-    cwd?: string
+    cwd?: string,
+    trackingId?: string
   ): Promise<ClaudeResult> {
     return new Promise((resolve, reject) => {
       logger.debug(`spawn: claude ${maskArgs(args)}`);
       const proc = spawn(this.resolveClaudeBin(), args, {
         cwd,
-        env: this.sanitizeEnv(),
+        env: this.sanitizeEnv(trackingId),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -1391,7 +1411,7 @@ export class ClaudeRunner {
       // console window (the first-prompt flash), so gate it and hide.
       const proc = spawn(this.resolveClaudeBin(), args, {
         cwd,
-        env: this.sanitizeEnv(),
+        env: this.sanitizeEnv(trackingId),
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
@@ -1529,7 +1549,7 @@ export class ClaudeRunner {
       // Windows: gate + hide (see the persistent-spawn comment).
       const proc = spawn("claude", args, {
         cwd,
-        env: this.sanitizeEnv(),
+        env: this.sanitizeEnv(trackingId),
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,

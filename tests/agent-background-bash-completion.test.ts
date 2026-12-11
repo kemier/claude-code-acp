@@ -65,6 +65,7 @@ vi.mock("../src/claude-runner.js", () => {
     });
     this.cancel = vi.fn();
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
     this.writeSteerToMainTurn = vi.fn().mockReturnValue(false);
     this.hasOpenMainTurnStdin = vi.fn().mockReturnValue(false);
     this.hasIdleNotificationWaiter = vi.fn().mockReturnValue(false);
@@ -151,6 +152,7 @@ describe("Background Bash completion injection (Option B)", () => {
         this.continueSessionStreaming = vi.fn().mockResolvedValue({ text: "ok", sessionId: "uuid-2" });
         this.cancel = vi.fn();
         this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
         this.writeSteerToMainTurn = vi.fn().mockReturnValue(false);
         this.hasOpenMainTurnStdin = vi.fn().mockReturnValue(false);
         this.hasIdleNotificationWaiter = vi.fn().mockReturnValue(false);

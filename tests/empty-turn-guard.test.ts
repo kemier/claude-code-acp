@@ -51,6 +51,7 @@ vi.mock("../src/claude-runner.js", () => {
     this.hasOpenMainTurnStdin = vi.fn().mockReturnValue(false);
     this.isRunning = vi.fn().mockReturnValue(false);
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
     // Track how many times the runner was invoked so tests can assert retry count.
     this._driveCount = () => driveIndex;
   });

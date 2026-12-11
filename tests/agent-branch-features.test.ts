@@ -161,6 +161,7 @@ vi.mock("../src/claude-runner.js", () => {
         this.continueSessionStreaming(_sid, (typeof _content?.[0]?.text === "string" ? _content[0].text : ""), _onEvent, _trackingId, _m, _e)
     );
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
     // Goal evaluator: verdicts are pulled from evalVerdicts (shift) so a test
     // can drive NOT MET → re-seed → MET → clear deterministically; empty
     // queue defaults to MET (clears on first check, no runaway recursion).

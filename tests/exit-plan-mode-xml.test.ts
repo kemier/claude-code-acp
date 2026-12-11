@@ -66,6 +66,7 @@ vi.mock("../src/claude-runner.js", () => {
     );
     this.cancel = vi.fn();
     this.isRunning = vi.fn(() => false);
+    this.setTurnPropagation = vi.fn();
     this.setSessionPermissionMode = vi.fn((mode: string) => {
       permissionMode = mode;
     });

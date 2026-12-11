@@ -395,6 +395,35 @@ describe("buildClientIdentityEnv", () => {
     );
   });
 
+  // The adapter's child is the real `claude` CLI, a closed binary: we cannot
+  // teach it to forward TRACEPARENT, but we do own ANTHROPIC_CUSTOM_HEADERS,
+  // which it sends verbatim. This is the only path the editor's trace context
+  // has into the proxy request.
+  it("appends per-turn trace context to the custom headers", () => {
+    const env = buildClientIdentityEnv({
+      traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      "x-session-id": "sess-1",
+    });
+    const lines = env.ANTHROPIC_CUSTOM_HEADERS!.split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[2]).toBe(
+      "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    );
+    expect(lines[3]).toBe("x-session-id: sess-1");
+  });
+
+  it("drops a header value that would split into a second header", () => {
+    // The CLI splits on newlines only, so a newline in a value silently
+    // injects a header — a header-injection shape, not just a format bug.
+    const env = buildClientIdentityEnv({
+      traceparent: "00-aa-00-01\nx-evil: 1",
+      "x-session-id": "",
+    });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).not.toContain("x-evil");
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).not.toContain("x-session-id");
+    expect(env.ANTHROPIC_CUSTOM_HEADERS!.split("\n")).toHaveLength(2);
+  });
+
   it("stays silent when only one key is set", () => {
     process.env.LANGFUSE_PUBLIC_KEY = "pk-lf-half";
     const env = buildClientIdentityEnv();

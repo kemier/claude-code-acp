@@ -414,10 +414,34 @@ function resolveLangfuseVar(key: string): string {
  *    Point `CLAUDE_ACP_LANGFUSE_ENV_FILE` elsewhere (or unset the keys) to
  *    disable in tests.
  */
-export function buildClientIdentityEnv(): Record<string, string> {
+export function buildClientIdentityEnv(
+  /**
+   * Extra `ANTHROPIC_CUSTOM_HEADERS` lines for THIS spawn only — currently the
+   * turn's W3C trace context (`traceparent` + `x-session-id`).
+   *
+   * Why a header and not an env var: this adapter's child is the real `claude`
+   * CLI, a closed binary. We cannot teach it to read `TRACEPARENT` and re-emit
+   * it, but we do own `ANTHROPIC_CUSTOM_HEADERS`, whose lines the CLI sends
+   * verbatim on every API request. So the trace context rides the request
+   * itself and arrives at responses-vllm-proxy with no cooperation from the
+   * CLI. Without it the proxy opens a new trace per request and the editor's
+   * turn span has no children at all.
+   */
+  extraHeaders?: Record<string, string>,
+): Record<string, string> {
+  const headerLines = [
+    `X-Client-Name: claude-code-acp`,
+    `X-Client-Id: ${clientInstanceId()}`,
+  ];
+  for (const [name, value] of Object.entries(extraHeaders ?? {})) {
+    // The CLI splits on newlines only (see this function's doc); a value with
+    // one would split into a header of its own, so drop rather than corrupt.
+    if (value && !value.includes("\n")) {
+      headerLines.push(`${name}: ${value}`);
+    }
+  }
   const out: Record<string, string> = {
-    ANTHROPIC_CUSTOM_HEADERS:
-      `X-Client-Name: claude-code-acp\nX-Client-Id: ${clientInstanceId()}`,
+    ANTHROPIC_CUSTOM_HEADERS: headerLines.join("\n"),
   };
   const public_ = resolveLangfuseVar("LANGFUSE_PUBLIC_KEY");
   const secret = resolveLangfuseVar("LANGFUSE_SECRET_KEY");

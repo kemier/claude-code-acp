@@ -75,6 +75,7 @@ vi.mock("../src/claude-runner.js", () => {
         this.continueSessionStreaming(_sid, (typeof _content?.[0]?.text === "string" ? _content[0].text : ""), _onEvent, _trackingId, _m, _e)
     ); // no-op: A resolves on its own; we test the latch, not the SIGINT
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
   });
   return { ClaudeRunner: MockClaudeRunner };
 });

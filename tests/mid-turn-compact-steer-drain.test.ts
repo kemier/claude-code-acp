@@ -124,6 +124,7 @@ vi.mock("../src/claude-runner.js", () => {
     this.setSpawnEnvOverlay = vi.fn();
     this.isRunning = vi.fn().mockReturnValue(false);
     this.setSessionPermissionMode = vi.fn();
+    this.setTurnPropagation = vi.fn();
     this.cancelAll = vi.fn();
     this.writeSteerToMainTurn = vi.fn().mockReturnValue(false);
     this.hasOpenMainTurnStdin = vi.fn().mockReturnValue(false);
